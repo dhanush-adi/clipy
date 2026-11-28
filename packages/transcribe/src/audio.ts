@@ -82,7 +82,8 @@ export class NoAudioTrackError extends Error {
   }
 }
 
-const DURATION_RE = /Duration:\s*(\d+):(\d{2}):(\d{2}(?:\.\d+)?)/;
+// Match FFmpeg's indented header line. Unicode line separators can occur inside a title.
+const DURATION_RE = /(?:^|\n)  Duration: (\d+):(\d{2}):(\d{2}(?:\.\d+)?)/;
 
 /**
  * How long a media file is and whether it has audio, from ffmpeg's header

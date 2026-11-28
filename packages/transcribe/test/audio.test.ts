@@ -77,6 +77,30 @@ describe("detectSilences", () => {
 });
 
 describe("transcribe with transcription off", () => {
+  it.each([
+    "Demo",
+    "Demo - Duration: 00:42:00.00",
+    "Demo\u2028  Duration: 00:42:00.00",
+  ])("uses the file duration for a clip titled %s", async (title) => {
+    const path = join(dir, "titled.mkv");
+    ff(["-i", silentVideo, "-c", "copy", "-metadata", `title=${title}`, path]);
+    const { gaps } = await transcribe(path, { kind: "none" });
+    expect(gaps).toEqual([{ startMs: 0, endMs: 1000, reason: "transcription off" }]);
+  });
+
+  it("uses media timestamps when a live recording has a duration in its title only", async () => {
+    const path = join(dir, "live.mkv");
+    ff([
+      "-f", "lavfi", "-i", "color=s=64x64:r=10:d=1", "-c:v", "mpeg4", "-live", "1",
+      "-metadata", "title=Demo - Duration: 00:42:00.00", path,
+    ]);
+    const { gaps } = await transcribe(path, { kind: "none" });
+    // FFmpeg can report either the start or the end of the final 100 ms frame.
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0].endMs).toBeGreaterThanOrEqual(900);
+    expect(gaps[0].endMs).toBeLessThanOrEqual(1000);
+  });
+
   it("returns no segments and one gap over the file, and cleans up its temp folder", async () => {
     const prevTmp = process.env.TMPDIR;
     const scratch = tempDir();
