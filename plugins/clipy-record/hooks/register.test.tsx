@@ -31,6 +31,7 @@ type Cli = {
   status?: string | Out | (() => Promise<Out>)
   /** Claude Code refuses the prompt the band submits. */
   submitDeny?: string
+  submit?: () => Promise<{ drop: string }>
   /** Screens: the host app's bundle id, what `lsappinfo find` prints, and `clipy sources --json`. */
   bundle?: string
   find?: string
@@ -97,7 +98,7 @@ function host(on: On, cli: Cli, platform: 'macos' | 'linux' = 'macos') {
   on('prompt.submit', (_, e) => {
     if (cli.submitDeny) return { drop: cli.submitDeny }
     prompts.push(e.text)
-    return { text: e.text }
+    return cli.submit?.() ?? { text: e.text }
   })
   return { calls, prompts, clock, gone }
 }
@@ -418,6 +419,7 @@ function cloudHost(
 ) {
   const library: Rec[] = [{ id: 'old1', createdAt: '2026-11-27T09:00:00.000Z', stage: 'ready', agentReadiness: 'complete' }]
   const prompts: string[] = []
+  const submissions: Promise<{ drop: string }>[] = []
   const runs: string[][] = []
   const auth: string[] = []
   const clock = mock.clock(on)
@@ -467,7 +469,7 @@ function cloudHost(
   })
   on('prompt.submit', (_, e) => {
     prompts.push(e.text)
-    return { text: e.text }
+    return submissions.shift() ?? { text: e.text }
   })
   const toasts: string[] = []
   on('ui.toast', (_, e) => {
@@ -475,7 +477,7 @@ function cloudHost(
     return { value: undefined }
   })
   const add = (r: Rec) => library.unshift(r)
-  return { library, prompts, runs, auth, clock, add, answers, toasts, login, signinBodies, vars }
+  return { library, prompts, submissions, runs, auth, clock, add, answers, toasts, login, signinBodies, vars }
 }
 
 test('a local session keeps the plain band and the plain Record button', async ($, on) => {
@@ -523,6 +525,30 @@ test('cloud: record on the computer, and Claude gets the new recording once it i
   expect(await ui.find({ key: 'record' })).toBeDefined()
   // A cloud session never runs the Clipy CLI.
   expect(runs).toEqual([])
+  await ui.unmount()
+})
+
+test('a queued share link failure leaves a later cloud wait polling', async ($, on) => {
+  const { prompts, submissions, add, clock } = cloudHost(on)
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const first = heldSubmission()
+  submissions.push(first.result)
+  await ui.press({ key: 'record' })
+  add({ id: 'first', createdAt: '2026-11-27T10:00:00.000Z', stage: 'ready', agentReadiness: 'complete' })
+  await ui.press({ key: 'send' })
+  expect(prompts.length).toBe(1)
+
+  await clock.advance(1000)
+  await ui.press({ key: 'record' })
+  first.drop('removed from queue')
+  await clock.advance(1000)
+  expect(await ui.find({ key: 'send' })).toBeDefined()
+  expect(await ui.find({ key: 'cancel' })).toBeDefined()
+  add({ id: 'second', createdAt: '2026-11-27T10:01:00.000Z', stage: 'ready', agentReadiness: 'complete' })
+  await clock.advance(5000)
+  expect(prompts.length).toBe(2)
+  expect(prompts[1]).toContain('https://clipy.online/video/second.arec')
+  expect(await ui.find({ key: 'record' })).toBeDefined()
   await ui.unmount()
 })
 
@@ -846,6 +872,97 @@ test('status checks that keep failing show an error but keep Stop and Cancel, an
   cli.status = 'recording'
   await clock.advance(3_000)
   expect(await ui.find({ type: 'Text', text: /Can't reach Clipy/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+function heldSubmission() {
+  let drop!: (reason: string) => void
+  let reject!: (reason: Error) => void
+  const result = new Promise<{ drop: string }>((resolve, fail) => {
+    drop = reason => resolve({ drop: reason })
+    reject = fail
+  })
+  return { result, drop, reject }
+}
+
+for (const outcome of ['drop', 'reject'] as const) {
+  test(`a delayed submission ${outcome} leaves the next recording usable`, async ($, on) => {
+    const held = heldSubmission()
+    const cli: Cli = { version: '0.20.0', submit: () => held.result }
+    const { calls, clock, prompts } = host(on, cli)
+    const notices: string[] = []
+    on('ui.log', (_, e) => {
+      notices.push(JSON.stringify(e))
+      return { value: undefined }
+    })
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+    await ui.press({ key: 'record' })
+    await ui.press({ key: 'stop' })
+    expect(await ui.find({ key: 'record' })).toBeDefined()
+    expect(prompts.length).toBe(1)
+
+    cli.start = { exitCode: 0, stdout: '{"state":"recording","arec":"/b/recording.arec"}', stderr: '' }
+    cli.stop = { exitCode: 0, stdout: '{"arec":"/b/recording.arec"}', stderr: '' }
+    cli.submit = undefined
+    await ui.press({ key: 'record' })
+    await clock.advance(3000)
+    expect(await ui.find({ key: 'stop' })).toBeDefined()
+    expect(await ui.find({ key: 'cancel' })).toBeDefined()
+    expect(calls.filter(c => c.includes('status')).length).toBe(1)
+    if (outcome === 'drop') held.drop('removed from queue')
+    else held.reject(new Error('submission rejected'))
+    await clock.advance(3000)
+    expect({
+      stop: Boolean(await ui.find({ key: 'stop' })),
+      cancel: Boolean(await ui.find({ key: 'cancel' })),
+      ticking: Boolean(await ui.find({ type: 'Text', text: /0:06/ })),
+      polls: calls.filter(c => c.includes('status')).length,
+      aborts: calls.filter(c => c.includes('abort')).length,
+    }).toEqual({ stop: true, cancel: true, ticking: true, polls: 2, aborts: 0 })
+    expect(notices.join(' ')).toContain('/recordings/take/recording.arec')
+    if (outcome === 'drop') {
+      await ui.press({ key: 'stop' })
+      expect(prompts.length).toBe(2)
+      expect(prompts[1]).toContain('/b/recording.arec')
+    } else {
+      await ui.press({ key: 'cancel' })
+      expect(calls.filter(c => c.includes('abort')).length).toBe(1)
+      expect(prompts.length).toBe(1)
+    }
+    await ui.unmount()
+  })
+}
+
+test('out-of-order submissions preserve the newer share link in the idle band', async ($, on) => {
+  const older = heldSubmission()
+  const newer = heldSubmission()
+  const cli: Cli = {
+    version: '0.20.0', submit: () => older.result,
+    stop: { exitCode: 0, stdout: '{"id":"first"}', stderr: '' },
+  }
+  const { clock, prompts } = host(on, cli)
+  mock.store(on)
+  const notices: string[] = []
+  on('ui.log', (_, e) => {
+    notices.push(JSON.stringify(e))
+    return { value: undefined }
+  })
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await ui.press({ key: 'destination' })
+  await ui.press({ key: 'record' })
+  await ui.press({ key: 'stop' })
+  cli.submit = () => newer.result
+  cli.stop = { exitCode: 0, stdout: '{"id":"second"}', stderr: '' }
+  await ui.press({ key: 'record' })
+  await ui.press({ key: 'stop' })
+  newer.drop('second failed')
+  await clock.advance(1)
+  older.drop('first failed')
+  await clock.advance(1)
+  expect(await ui.find({ key: 'record' })).toBeDefined()
+  expect((await ui.find({ key: 'hint' }))?.text).toContain('https://clipy.online/video/second')
+  expect(notices.join(' ')).toContain('https://clipy.online/video/first')
+  expect(prompts.length).toBe(2)
   await ui.unmount()
 })
 
