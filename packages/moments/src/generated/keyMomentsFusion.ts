@@ -230,7 +230,8 @@ function flarePosition(moves: readonly CursorMove[], atMs: number): {
     readonly x: number;
     readonly y: number;
 } | null {
-    return cursorPositionAt(moves, atMs, FLARE_SAMPLE_MAX_GAP_MS) ?? cursorPositionBefore(moves, atMs);
+    return cursorPositionAt(moves, atMs, 0) ?? cursorPositionBefore(moves, atMs)
+        ?? cursorPositionAt(moves, atMs, FLARE_SAMPLE_MAX_GAP_MS);
 }
 export function fuseMoments(input: FuseInput): FusedMoment[] {
     const { deixis, clicks, moves, hovers, segments, durationMs, normalizeAt } = input;

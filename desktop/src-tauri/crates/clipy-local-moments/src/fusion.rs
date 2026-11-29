@@ -268,8 +268,10 @@ fn saying_suffix(narration: &str) -> String {
 }
 
 fn flare_position(moves: &[Point], at_ms: f64) -> Option<(f64, f64)> {
-    cursor_position_at(moves, at_ms, FLARE_SAMPLE_MAX_GAP_MS)
+    // Moves record position changes. A later move cannot replace the position on this frame.
+    cursor_position_at(moves, at_ms, 0.0)
         .or_else(|| cursor_position_before(moves, at_ms))
+        .or_else(|| cursor_position_at(moves, at_ms, FLARE_SAMPLE_MAX_GAP_MS))
 }
 
 pub(crate) fn fuse(input: &FuseInput) -> Vec<FusedMoment> {

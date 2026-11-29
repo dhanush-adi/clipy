@@ -74,6 +74,38 @@ async function fakeProvider(reply: unknown, opts: { failFirst?: boolean } = {}) 
   return { baseUrl: `http://127.0.0.1:${port}/v1`, seen };
 }
 
+describe("Flare frame pointer", () => {
+  const move = (time_ms: number, x: number) => ({ kind: "move" as const, time_ms, x, y: 40 });
+  const input = (moves: ReturnType<typeof move>[]): LocalMomentInput => ({
+    schemaVersion: 2, durationMs: 5000, interactionSelection: "bounded sample; full stream retained locally",
+    transcript: [], clickElements: [], capture: { x: 0, y: 0, width: 200, height: 200 },
+    interactions: [...moves, { kind: "key_down" as const, time_ms: 500, key_code: 59 }, { kind: "key_up" as const, time_ms: 3000, key_code: 59 }]
+      .sort((a, b) => a.time_ms - b.time_ms),
+  });
+
+  it.each([
+    { name: "pointer leaves the picture after the frame", moves: [move(0, 40), move(2990, 240)], x: 0.2 },
+    { name: "pointer enters the picture after the frame", moves: [move(0, 240), move(2990, 40)], x: null },
+    { name: "first exact sample wins a tie", moves: [move(0, 40), move(2880, 80), move(2880, 100)], x: 0.4 },
+    { name: "nearby first sample is still usable", moves: [move(2990, 80)], x: 0.4 },
+    { name: "distant first sample stays ineligible", moves: [move(4100, 80)], x: null },
+  ])("$name", async ({ moves, x }) => {
+    const { plan } = await planMoments(input(moves));
+    const flare = v2(plan).find(m => m.source === "flare");
+    if (x === null) expect(flare).toBeUndefined();
+    else expect(flare).toMatchObject({ frame_at_ms: 2880, x, y: 0.2 });
+  });
+
+  it("anchors a spoken cue to the pointer visible on its Flare frame", async () => {
+    const recording = input([move(0, 40), move(2990, 180)]);
+    const transcript = [{ startMs: 1000, endMs: 2500, text: "Look at this control." }];
+    const { baseUrl, seen } = await fakeProvider({ moments: [{ timestamp_ms: 1500, reason: "Look at this control." }] });
+    const { plan } = await planMoments({ ...recording, transcript }, { provider: { baseUrl, apiKey: "test", model: "test" } });
+    expect(seen.requests).toBe(1);
+    expect(v2(plan)).toContainEqual(expect.objectContaining({ source: "flare", timestamp_ms: 1500, frame_at_ms: 2880, x: 0.2, y: 0.2 }));
+  });
+});
+
 describe("planMoments, rules only (no provider)", () => {
   it("frames the hold-Control highlight and the clicks without any network", async () => {
     const { plan, planner } = await planMoments(payload());
