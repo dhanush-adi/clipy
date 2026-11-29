@@ -76,10 +76,10 @@ async function fakeProvider(reply: unknown, opts: { failFirst?: boolean } = {}) 
 
 describe("Flare frame pointer", () => {
   const move = (time_ms: number, x: number) => ({ kind: "move" as const, time_ms, x, y: 40 });
-  const input = (moves: ReturnType<typeof move>[]): LocalMomentInput => ({
+  const input = (moves: ReturnType<typeof move>[], releaseMs = 3000): LocalMomentInput => ({
     schemaVersion: 2, durationMs: 5000, interactionSelection: "bounded sample; full stream retained locally",
     transcript: [], clickElements: [], capture: { x: 0, y: 0, width: 200, height: 200 },
-    interactions: [...moves, { kind: "key_down" as const, time_ms: 500, key_code: 59 }, { kind: "key_up" as const, time_ms: 3000, key_code: 59 }]
+    interactions: [...moves, { kind: "key_down" as const, time_ms: 500, key_code: 59 }, { kind: "key_up" as const, time_ms: releaseMs, key_code: 59 }]
       .sort((a, b) => a.time_ms - b.time_ms),
   });
 
@@ -94,6 +94,15 @@ describe("Flare frame pointer", () => {
     const flare = v2(plan).find(m => m.source === "flare");
     if (x === null) expect(flare).toBeUndefined();
     else expect(flare).toMatchObject({ frame_at_ms: 2880, x, y: 0.2 });
+  });
+
+  it.each([
+    { releaseMs: 3000.4, moveMs: 2880.2, frameMs: 2880, x: 0.2 },
+    { releaseMs: 3000.6, moveMs: 2881, frameMs: 2881, x: 0.8 },
+  ])("uses the pointer at frame $frameMs for a release at $releaseMs", async ({ releaseMs, moveMs, frameMs, x }) => {
+    const recording = input([move(0, 40), move(moveMs, 160)], releaseMs);
+    const { plan } = await planMoments({ ...recording, durationMs: 3001 });
+    expect(v2(plan).find(m => m.source === "flare")).toMatchObject({ frame_at_ms: frameMs, x, y: 0.2 });
   });
 
   it("anchors a spoken cue to the pointer visible on its Flare frame", async () => {

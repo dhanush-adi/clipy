@@ -242,6 +242,7 @@ export function fuseMoments(input: FuseInput): FusedMoment[] {
     const usedAnnotations = new Set<number>();
     const flares = input.flares ?? [];
     const usedFlares = new Set<number>();
+    const frameTime = (flare: FlareSpan) => Math.min(durationMs - 1, Math.round(Math.max(flare.startMs, flare.endMs - FLARE_TRAIL_LEAD_MS)));
     const flareAnchorFor = (tMs: number): {
         flare: FlareSpan;
         atMs: number;
@@ -267,7 +268,7 @@ export function fuseMoments(input: FuseInput): FusedMoment[] {
         }
         if (!best)
             return null;
-        const atMs = Math.max(best.startMs, best.endMs - FLARE_TRAIL_LEAD_MS);
+        const atMs = frameTime(best);
         const position = flarePosition(moves, atMs);
         if (!position)
             return null;
@@ -326,7 +327,7 @@ export function fuseMoments(input: FuseInput): FusedMoment[] {
                 x: flared.x,
                 y: flared.y,
                 confidence: 0.88,
-                frameAtMs: Math.min(flared.atMs, durationMs),
+                frameAtMs: flared.atMs,
                 motionTargetTMs: cue.motionTargetTMs,
                 motionRelation: cue.motionRelation,
             };
@@ -378,7 +379,7 @@ export function fuseMoments(input: FuseInput): FusedMoment[] {
         .sort((a, b) => b.endMs - b.startMs - (a.endMs - a.startMs) || a.startMs - b.startMs)
         .slice(0, flareBudget);
     for (const flare of standaloneFlares) {
-        const atMs = Math.min(Math.max(flare.startMs, flare.endMs - FLARE_TRAIL_LEAD_MS), durationMs);
+        const atMs = frameTime(flare);
         const position = flarePosition(moves, atMs);
         if (!position)
             continue;
@@ -396,7 +397,7 @@ export function fuseMoments(input: FuseInput): FusedMoment[] {
             x: norm.x,
             y: norm.y,
             confidence: 0.75,
-            frameAtMs: Math.round(atMs),
+            frameAtMs: atMs,
             interaction: true,
         });
     }
