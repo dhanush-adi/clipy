@@ -11,9 +11,9 @@ import {
   planMoments,
   type LocalMomentInput,
 } from "../src/index.js";
-import { MAX_COMPLETION_BYTES } from "../src/llm.js";
-import { localPlannerRetry } from "../src/generated/localMomentPlan.js";
-import { detectAnnotationSpans, detectFlareSpans } from "../src/generated/keyMomentsCursorContext.js";
+import { chatJSON, MAX_COMPLETION_BYTES, withModelProvider } from "../src/llm.js";
+import { localPlannerRetry, parseLocalMoments } from "../src/generated/localMomentPlan.js";
+import { buildCursorEvidenceFromTrack, detectAnnotationSpans, detectFlareSpans } from "../src/generated/keyMomentsCursorContext.js";
 
 // The provider payload for the synthetic flare sample (27 s, see
 // fixtures/make-flare-sample.mjs), built the way a desktop app builds it.
@@ -83,14 +83,24 @@ afterEach(() => {
  * `failFirst` answers the first request with a 503, so the planner waits and
  * retries: the retry reads the provider again after other calls have run.
  */
-async function fakeProvider(reply: unknown, opts: { failFirst?: boolean } = {}) {
+async function fakeProvider(reply: unknown, opts: {
+  failFirst?: boolean;
+  badRequest?: (body: Record<string, unknown>) => string | { message: string } | undefined;
+} = {}) {
   const seen: { auth?: string; body?: Record<string, unknown>; requests: number } = { requests: 0 };
   const server = createServer(async (req: IncomingMessage, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
     seen.requests += 1;
     seen.auth = req.headers.authorization;
-    seen.body = JSON.parse(raw);
+    const body: Record<string, unknown> = JSON.parse(raw);
+    seen.body = body;
+    const error = opts.badRequest?.(body);
+    if (error) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error }));
+      return;
+    }
     if (opts.failFirst && seen.requests === 1) {
       res.statusCode = 503;
       res.end("{}");
@@ -104,47 +114,6 @@ async function fakeProvider(reply: unknown, opts: { failFirst?: boolean } = {}) 
   const { port } = server.address() as AddressInfo;
   return { baseUrl: `http://127.0.0.1:${port}/v1`, seen };
 }
-
-describe("Flare frame pointer", () => {
-  const move = (time_ms: number, x: number) => ({ kind: "move" as const, time_ms, x, y: 40 });
-  const input = (moves: ReturnType<typeof move>[], releaseMs = 3000): LocalMomentInput => ({
-    schemaVersion: 2, durationMs: 5000, interactionSelection: "bounded sample; full stream retained locally",
-    transcript: [], clickElements: [], capture: { x: 0, y: 0, width: 200, height: 200 },
-    interactions: [...moves, { kind: "key_down" as const, time_ms: 500, key_code: 59 }, { kind: "key_up" as const, time_ms: releaseMs, key_code: 59 }]
-      .sort((a, b) => a.time_ms - b.time_ms),
-  });
-
-  it.each([
-    { name: "pointer leaves the picture after the frame", moves: [move(0, 40), move(2990, 240)], x: 0.2 },
-    { name: "pointer enters the picture after the frame", moves: [move(0, 240), move(2990, 40)], x: null },
-    { name: "first exact sample wins a tie", moves: [move(0, 40), move(2880, 80), move(2880, 100)], x: 0.4 },
-    { name: "nearby first sample is still usable", moves: [move(2990, 80)], x: 0.4 },
-    { name: "distant first sample stays ineligible", moves: [move(4100, 80)], x: null },
-  ])("$name", async ({ moves, x }) => {
-    const { plan } = await planMoments(input(moves));
-    const flare = v2(plan).find(m => m.source === "flare");
-    if (x === null) expect(flare).toBeUndefined();
-    else expect(flare).toMatchObject({ frame_at_ms: 2880, x, y: 0.2 });
-  });
-
-  it.each([
-    { releaseMs: 3000.4, moveMs: 2880.2, frameMs: 2880, x: 0.2 },
-    { releaseMs: 3000.6, moveMs: 2881, frameMs: 2881, x: 0.8 },
-  ])("uses the pointer at frame $frameMs for a release at $releaseMs", async ({ releaseMs, moveMs, frameMs, x }) => {
-    const recording = input([move(0, 40), move(moveMs, 160)], releaseMs);
-    const { plan } = await planMoments({ ...recording, durationMs: 3001 });
-    expect(v2(plan).find(m => m.source === "flare")).toMatchObject({ frame_at_ms: frameMs, x, y: 0.2 });
-  });
-
-  it("anchors a spoken cue to the pointer visible on its Flare frame", async () => {
-    const recording = input([move(0, 40), move(2990, 180)]);
-    const transcript = [{ startMs: 1000, endMs: 2500, text: "Look at this control." }];
-    const { baseUrl, seen } = await fakeProvider({ moments: [{ timestamp_ms: 1500, reason: "Look at this control." }] });
-    const { plan } = await planMoments({ ...recording, transcript }, { provider: { baseUrl, apiKey: "test", model: "test" } });
-    expect(seen.requests).toBe(1);
-    expect(v2(plan)).toContainEqual(expect.objectContaining({ source: "flare", timestamp_ms: 1500, frame_at_ms: 2880, x: 0.2, y: 0.2 }));
-  });
-});
 
 describe("planMoments, rules only (no provider)", () => {
   it("frames the hold-Control highlight and the clicks without any network", async () => {
@@ -163,6 +132,48 @@ describe("planMoments, rules only (no provider)", () => {
   });
 });
 
+describe("click cluster labels", () => {
+  it("keeps the first observed label and splits when a later click has a different label", () => {
+    const evidence = buildCursorEvidenceFromTrack(
+      {
+        events: [
+          { kind: "down", time_ms: 1000, x: 100, y: 100 },
+          { kind: "down", time_ms: 1500, x: 105, y: 102 },
+          { kind: "down", time_ms: 1800, x: 102, y: 100 },
+          { kind: "down", time_ms: 2000, x: 102, y: 101 },
+        ],
+        click_elements: [
+          { time_ms: 1500, label: "Open" },
+          { time_ms: 2000, label: "Cancel" },
+        ],
+      },
+      { durationMs: 3000, frameWidth: null, frameHeight: null },
+    );
+
+    expect(evidence.clicks).toMatchObject([
+      { count: 3, label: "Open" },
+      { count: 1, label: "Cancel" },
+    ]);
+  });
+
+  it("adopts selector-only metadata from a merged click", () => {
+    const evidence = buildCursorEvidenceFromTrack(
+      {
+        events: [
+          { kind: "down", time_ms: 1000, x: 100, y: 100 },
+          { kind: "down", time_ms: 1500, x: 105, y: 102 },
+        ],
+        click_elements: [{ time_ms: 1500, selector: 'button[data-testid="save"]' }],
+      },
+      { durationMs: 3000, frameWidth: null, frameHeight: null },
+    );
+
+    expect(evidence.clicks).toMatchObject([
+      { count: 2, label: null, selector: 'button[data-testid="save"]' },
+    ]);
+  });
+});
+
 describe("planMoments with an OpenAI-compatible provider", () => {
   it("adds the model's spoken cues on top of the rules", async () => {
     const { baseUrl, seen } = await fakeProvider({ moments: fixture.llmMoments });
@@ -172,11 +183,83 @@ describe("planMoments with an OpenAI-compatible provider", () => {
     expect(planner).toBe("rules+model");
     expect(seen.auth).toBe("Bearer test-key");
     expect(seen.body?.model).toBe("test/model");
+    expect(seen.body?.response_format).toEqual({ type: "json_object" });
+    expect(seen.requests).toBe(1);
 
     const moments = v2(plan);
     const spoken = moments.filter((m) => m.source === "spoken" || m.source === "fused" || m.source === "hover");
     expect(spoken.map((m) => m.timestamp_ms)).toEqual(expect.arrayContaining([10_120, 15_190, 25_130]));
     expect(moments.find((m) => m.source === "flare")).toBeDefined();
+  });
+
+  // The error returned by LM Studio 0.4.21 when asked for json_object.
+  const formatError = "'response_format.type' must be 'json_schema' or 'text'";
+
+  it("uses an object schema when the provider rejects json_object", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const { baseUrl, seen } = await fakeProvider({ moments: fixture.llmMoments }, {
+      badRequest: (body) => {
+        bodies.push(body);
+        return (body.response_format as { type: string }).type === "json_object" ? formatError : undefined;
+      },
+    });
+    const { plan, planner } = await planMoments(payload(), {
+      provider: { baseUrl, apiKey: "test-key", model: "test/model" },
+    });
+    expect(planner).toBe("rules+model");
+    expect(v2(plan).some((moment) => moment.timestamp_ms === 10_120)).toBe(true);
+    expect(seen.auth).toBe("Bearer test-key");
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0].response_format).toEqual({ type: "json_object" });
+    expect(bodies[1]).toEqual({
+      ...bodies[0],
+      response_format: { type: "json_schema", json_schema: { name: "json_object", schema: { type: "object" } } },
+    });
+  });
+
+  it.each([
+    { name: "unrelated error", message: "unknown model", requests: 1 },
+    { name: "schema also rejected", message: formatError, requests: 2 },
+    { name: "oversize diagnostic", message: formatError + " ".repeat(8192), requests: 1 },
+  ])("keeps a 400 final for $name", async ({ message, requests }) => {
+    const { baseUrl, seen } = await fakeProvider({}, { badRequest: () => message });
+    await expect(planMoments(payload(), { provider: { baseUrl, model: "test" } })).rejects.toMatchObject({
+      message: "Model provider returned HTTP 400", upstreamStatus: 400, transient: false,
+    });
+    expect(seen.requests).toBe(requests);
+  });
+
+  it("remembers the alternative format only in the current provider scope", async () => {
+    const formats: string[] = [];
+    const { baseUrl } = await fakeProvider({ moments: [] }, {
+      badRequest: (body) => {
+        const { type } = body.response_format as { type: string };
+        formats.push(type);
+        if (type === "json_object") return { message: formatError };
+      },
+    });
+    const provider = { baseUrl, model: "test" };
+    const ask = () => chatJSON({ messages: [] });
+    await withModelProvider(provider, async () => {
+      await ask();
+      await ask();
+    });
+    await withModelProvider(provider, ask);
+    expect(formats).toEqual(["json_object", "json_schema", "json_schema", "json_object", "json_schema"]);
+  });
+
+  it("cancels the request using the alternative format", async () => {
+    const controller = new AbortController();
+    const { baseUrl, seen } = await fakeProvider({ moments: [] }, {
+      badRequest: (body) => {
+        if ((body.response_format as { type: string }).type === "json_object") return formatError;
+        controller.abort();
+      },
+    });
+    await expect(planMoments(payload(), {
+      provider: { baseUrl, model: "test" }, signal: controller.signal, onModelFailure: "rules",
+    })).rejects.toMatchObject({ name: "AbortError" });
+    expect(seen.requests).toBe(2);
   });
 
   it("reports rules only when the model is never asked (empty transcript)", async () => {
@@ -196,6 +279,19 @@ describe("planMoments with an OpenAI-compatible provider", () => {
     // The model was asked and answered (with no moments): its answer is in the plan.
     expect(seen.requests).toBe(1);
     expect(planner).toBe("rules+model");
+  });
+
+  it("drops a spoken cue that only copies the prompt's example reason, without retrying", async () => {
+    const copied = { timestamp_ms: 12_400, reason: "short reason grounded in the transcript" };
+    const { baseUrl, seen } = await fakeProvider({ moments: [...fixture.llmMoments, copied] });
+    const { plan, planner } = await planMoments(payload(), { provider: { baseUrl, model: "test/model" } });
+    const [system] = seen.body?.messages as Array<{ content: string }>;
+    expect(system.content).toContain(`"reason":"${copied.reason}"`);
+    expect(seen.requests).toBe(1);
+    expect(planner).toBe("rules+model");
+    const moments = v2(plan);
+    expect(moments.some((m) => m.reason.toLowerCase().includes(copied.reason))).toBe(false);
+    expect(moments.map((m) => m.timestamp_ms)).toEqual(expect.arrayContaining([10_120, 15_190, 25_130]));
   });
 
   it("does not keep the provider for the next call", async () => {
@@ -482,6 +578,26 @@ describe("Control chords when the edges are thinned", () => {
     expect(boundInteractions(events, 5)).toEqual(events.slice(2));
   });
 
+  it("drops a later plain press as a whole pair after an auto-repeated chord", () => {
+    // Auto-repeat presses the chord key again with no release between, so
+    // only one release follows two presses.
+    const events: Event[] = [
+      { kind: "key_down", time_ms: 0, key_code: CONTROL },
+      { kind: "key_down", time_ms: 1, key_code: 40 }, // "k": a chord
+      { kind: "key_down", time_ms: 2, key_code: 40 }, // the same key, repeating
+      { kind: "key_up", time_ms: 3, key_code: 40 },
+      { kind: "key_up", time_ms: 4, key_code: CONTROL },
+      { kind: "key_down", time_ms: 5, key_code: 40 }, // a plain press, later
+      { kind: "key_up", time_ms: 6, key_code: 40 },
+    ];
+    // The plain pair goes or stays together at every budget; its release must
+    // never be mistaken for the repeated chord's.
+    for (const limit of [5, 6, 7]) {
+      const bounded = boundInteractions(events, limit);
+      expect(bounded.includes(events[5])).toBe(bounded.includes(events[6]));
+    }
+  });
+
   // A seeded mix of clicks, plain key presses, pointer moves and Control holds
   // with one to three chords, sometimes with Shift pressed too (a modifier,
   // so not a chord) and sometimes with the last chord released after Control.
@@ -553,6 +669,28 @@ describe("Control chords when the edges are thinned", () => {
   });
 });
 
+describe("a transcript segment over the planner's limit", () => {
+  /** Plans a recording whose only segment is `text`, and returns the text the model was sent. */
+  async function sentText(text: string) {
+    const { baseUrl, seen } = await fakeProvider({ moments: [] });
+    const input = { ...payload(), transcript: [{ startMs: 0, endMs: 1000, text }] };
+    const result = await planMoments(input, { provider: { baseUrl, model: "test/model" } });
+    expect(result.planner).toBe("rules+model");
+    // The caller's input is left as it was.
+    expect(input.transcript[0].text).toBe(text);
+    const messages = seen.body!.messages as { content: string }[];
+    return (JSON.parse(messages[1].content) as { transcript: { text: string }[] }).transcript[0].text;
+  }
+
+  it.each([10_000, 10_001, 25_000])("plans a segment of %i characters, sending at most 10,000", async (length) => {
+    expect(await sentText("a".repeat(length))).toBe("a".repeat(10_000));
+  });
+
+  it("does not cut a surrogate pair in half", async () => {
+    expect(await sentText(`${"a".repeat(9_999)}\u{1F600}`)).toBe("a".repeat(9_999));
+  });
+});
+
 describe("a model answer cut off mid-way", () => {
   const realDelays = localPlannerRetry.delaysMs;
   beforeEach(() => {
@@ -597,5 +735,95 @@ describe("a model answer cut off mid-way", () => {
     expect(error).toBeInstanceOf(LLMError);
     expect((error as Error).message).toBe("Model provider answer was cut off");
     expect(describePlannerError(error)).toMatchObject({ kind: "provider_error", transient: true });
+  });
+});
+
+describe("parseLocalMoments", () => {
+  it("drops reasons that only copy the prompt's example", () => {
+    const moments = [
+      { timestamp_ms: 1, reason: "short reason grounded in the transcript" },
+      { timestamp_ms: 2, reason: " Short Reason Grounded In The Transcript. " },
+      { timestamp_ms: 3, reason: "The save button: a short reason grounded in the transcript" },
+      { timestamp_ms: 4, reason: "short reason grounded in the transcript" },
+      { timestamp_ms: 4, reason: "The save button" },
+    ];
+    expect(parseLocalMoments({ moments }, 10).moments).toEqual([moments[2], moments[4]]);
+  });
+});
+
+describe("flare pointer coordinates", () => {
+  const move = (time_ms: number, x: number, y = 40) => ({ kind: "move" as const, time_ms, x, y });
+  const ctrl = (kind: "key_down" | "key_up", time_ms: number) => ({ kind, time_ms, key_code: 59 });
+
+  const flareInput = (
+    interactions: LocalMomentInput["interactions"],
+    transcript: LocalMomentInput["transcript"] = [],
+  ): LocalMomentInput => ({
+    schemaVersion: 2,
+    durationMs: 4000,
+    transcript,
+    interactions,
+    clickElements: [],
+    interactionSelection: "bounded sample; full stream retained locally",
+    capture: { x: 0, y: 0, width: 200, height: 200 },
+  });
+
+  it("uses the last known pointer position at the frame even when a late move follows it", async () => {
+    for (const lateX of [40, 180, 240]) {
+      const { plan } = await planMoments(
+        flareInput([move(0, 40), ctrl("key_down", 500), move(2990, lateX), ctrl("key_up", 3000)]),
+      );
+      const flare = v2(plan).find((m) => m.source === "flare");
+      expect(flare).toMatchObject({ timestamp_ms: 620, frame_at_ms: 2880, x: 0.2, y: 0.2 });
+    }
+  });
+
+  it("ignores a closer post-frame move when an earlier move exists before the frame", async () => {
+    const { plan } = await planMoments(
+      flareInput([move(2000, 40), ctrl("key_down", 500), move(2990, 180), ctrl("key_up", 3000)]),
+    );
+    const flare = v2(plan).find((m) => m.source === "flare");
+    expect(flare).toMatchObject({ timestamp_ms: 620, frame_at_ms: 2880, x: 0.2, y: 0.2 });
+  });
+
+  it("keeps the pre-frame pointer position for narrated flares with a late move", async () => {
+    const transcript = [{ startMs: 1400, endMs: 2200, text: "this button" }];
+    for (const lateX of [180, 240]) {
+      const { baseUrl } = await fakeProvider({
+        moments: [{ timestamp_ms: 1400, reason: "The speaker highlights this button." }],
+      });
+      const { plan } = await planMoments(
+        flareInput([move(0, 40), ctrl("key_down", 500), move(2990, lateX), ctrl("key_up", 3000)], transcript),
+        { provider: { baseUrl, model: "test/model" } },
+      );
+      const flare = v2(plan).find((m) => m.source === "flare");
+      expect(flare).toMatchObject({ timestamp_ms: 1400, frame_at_ms: 2880, x: 0.2, y: 0.2 });
+    }
+  });
+
+  it("does not place a flare using a move recorded after the screenshot frame", async () => {
+    const outBeforeMoveInAfter = await planMoments(
+      flareInput([move(0, 240), ctrl("key_down", 500), move(2990, 40), ctrl("key_up", 3000)]),
+    );
+    expect(v2(outBeforeMoveInAfter.plan).some((m) => m.source === "flare")).toBe(false);
+
+    const onlyLateMove = await planMoments(
+      flareInput([ctrl("key_down", 500), move(2990, 40), ctrl("key_up", 3000)]),
+    );
+    expect(v2(onlyLateMove.plan).some((m) => m.source === "flare")).toBe(false);
+  });
+
+  it("matches pointer lookup to the rounded screenshot frame on fractional releases", async () => {
+    const { plan } = await planMoments(
+      flareInput([
+        move(0, 40),
+        ctrl("key_down", 500),
+        move(2881, 120),
+        move(2882, 180),
+        ctrl("key_up", 3000.6),
+      ]),
+    );
+    const flare = v2(plan).find((m) => m.source === "flare");
+    expect(flare).toMatchObject({ timestamp_ms: 620, frame_at_ms: 2881, x: 0.6, y: 0.2 });
   });
 });

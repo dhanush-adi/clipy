@@ -23,7 +23,6 @@ const STANDALONE_FLARE_MIN_MS: f64 = 400.0;
 /// Sanity bound on gesture moments (flares and drawings).
 const ANNOTATION_MOMENTS_CEILING: usize = 200;
 const MAX_STANDALONE_FLARES: usize = ANNOTATION_MOMENTS_CEILING;
-const FLARE_SAMPLE_MAX_GAP_MS: f64 = 1_000.0;
 /// A flare's frame is taken this long before the release, while it is still painted.
 const FLARE_TRAIL_LEAD_MS: f64 = 120.0;
 const STANDALONE_HOVER_MIN_MS: f64 = 2_000.0;
@@ -267,11 +266,19 @@ fn saying_suffix(narration: &str) -> String {
     )
 }
 
+/// Screenshot instant for a flare, rounded to the extracted frame millisecond.
+fn flare_frame_ms(flare: &Span, duration_ms: f64) -> f64 {
+    js::round(
+        flare
+            .start_ms
+            .max(flare.end_ms - FLARE_TRAIL_LEAD_MS)
+            .min(duration_ms),
+    )
+}
+
+/// Pointer position at the flare's screenshot instant: never read a move recorded after the frame.
 fn flare_position(moves: &[Point], at_ms: f64) -> Option<(f64, f64)> {
-    // Moves record position changes. A later move cannot replace the position on this frame.
-    cursor_position_at(moves, at_ms, 0.0)
-        .or_else(|| cursor_position_before(moves, at_ms))
-        .or_else(|| cursor_position_at(moves, at_ms, FLARE_SAMPLE_MAX_GAP_MS))
+    cursor_position_before(moves, at_ms)
 }
 
 pub(crate) fn fuse(input: &FuseInput) -> Vec<FusedMoment> {
@@ -292,10 +299,6 @@ pub(crate) fn fuse(input: &FuseInput) -> Vec<FusedMoment> {
     let mut used_annotations: Vec<f64> = Vec::new();
     let flares = input.flares;
     let mut used_flares: Vec<f64> = Vec::new();
-    let frame_time = |flare: &Span| {
-        let time = flare.start_ms.max(flare.end_ms - FLARE_TRAIL_LEAD_MS);
-        js::round(time).min(duration_ms - 1.0)
-    };
 
     let flare_anchor_for = |t_ms: f64| -> Option<(Span, f64, f64, f64)> {
         let mut best: Option<&Span> = None;
@@ -311,7 +314,7 @@ pub(crate) fn fuse(input: &FuseInput) -> Vec<FusedMoment> {
             }
         }
         let best = best?;
-        let at_ms = frame_time(best);
+        let at_ms = flare_frame_ms(best, duration_ms);
         let (px, py) = flare_position(moves, at_ms)?;
         let (x, y) = normalize_at(px, py, at_ms)?;
         Some((*best, at_ms, x, y))
@@ -355,7 +358,7 @@ pub(crate) fn fuse(input: &FuseInput) -> Vec<FusedMoment> {
                 caption: cue.caption.clone(),
                 x: Some(x),
                 y: Some(y),
-                frame_at_ms: at_ms,
+                frame_at_ms: at_ms.min(duration_ms),
             });
             continue;
         }
@@ -416,7 +419,7 @@ pub(crate) fn fuse(input: &FuseInput) -> Vec<FusedMoment> {
     });
     standalone_flares.truncate(flare_budget);
     for flare in standalone_flares {
-        let at_ms = frame_time(flare);
+        let at_ms = flare_frame_ms(flare, duration_ms);
         let Some((px, py)) = flare_position(moves, at_ms) else {
             continue;
         };
