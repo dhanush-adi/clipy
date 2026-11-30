@@ -38,7 +38,7 @@ import {
 } from "../lib/bridge";
 import { hotkeyKeycaps } from "../lib/hotkey";
 import { useDesktopT, type DesktopT } from "../lib/messages";
-import { deviceName, isMacOS, isWindows } from "../lib/platform";
+import { deviceName, hostPlatform, isMacOS, isWindows } from "../lib/platform";
 import { APP_NAME, LOCAL_EDITION } from "../lib/edition";
 
 /**
@@ -72,13 +72,15 @@ type StepId =
 // on macOS only. It comes after the permission steps on purpose: granting
 // Screen Recording can make macOS ask for a quit and reopen, which would
 // stop a download started earlier.
-const STEPS: StepId[] = LOCAL_EDITION
-  ? isWindows
-    ? ["welcome", "media", "find", "done"]
-    : ["welcome", "screen", "accessibility", "media", "find", "done"]
-  : isWindows
-    ? ["welcome", "signin", "media", "dictation", "find", "done"]
-    : ["welcome", "signin", "screen", "accessibility", "media", "transcription", "dictation", "find", "done"];
+const hasRecordingSetup = isWindows || isMacOS;
+
+const STEPS: StepId[] = ["welcome"];
+if (!LOCAL_EDITION) STEPS.push("signin");
+if (isMacOS) STEPS.push("screen", "accessibility");
+if (hasRecordingSetup) STEPS.push("media");
+if (!LOCAL_EDITION && isMacOS) STEPS.push("transcription");
+if (!LOCAL_EDITION && hasRecordingSetup) STEPS.push("dictation");
+STEPS.push("find", "done");
 
 /** Talk keys with a name in `shortcuts.talk.keys`; F-keys print as themselves. */
 const NAMED_TALK_KEYS = ["option", "right_option", "control", "right_control", "fn", "right_shift"] as const;
@@ -92,7 +94,7 @@ type WindowsTalkKey = (typeof WINDOWS_TALK_KEYS)[number];
 const LOCAL_AUTH: AuthStateDto = { signed_in: false, user: null };
 
 function stepLabel(id: StepId, t: DesktopT): string {
-  if (id === "find") return t(isWindows ? "onboarding.steps.systemTray" : "onboarding.steps.menuBar");
+  if (id === "find") return t(isMacOS ? "onboarding.steps.menuBar" : "onboarding.steps.systemTray");
   return t(`onboarding.steps.${id}`);
 }
 
@@ -123,12 +125,13 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | undefined>
 
 const isGranted = (status: PermissionStatus | undefined) => status === "granted" || status === "notNeeded";
 
-function firstStepFor(
+export function firstStepFor(
   auth: AuthStateDto,
   permissions: DesktopPermissionsDto | null,
   screenBlocked: boolean,
 ): StepId {
   if (!auth.signed_in) return "welcome";
+  if (!hasRecordingSetup) return "find";
   if (isWindows) return "media";
   if (!permissions) return "screen";
   if (!isGranted(permissions.screenRecording) || screenBlocked) return "screen";
@@ -369,6 +372,7 @@ export default function Onboarding() {
   // is enough (coming back from the browser or System Settings).
   const pollWanted = useRef(true);
   useEffect(() => {
+    if (!hasRecordingSetup) return;
     void refresh();
     const interval = window.setInterval(() => {
       if (pollWanted.current) void refresh();
@@ -384,7 +388,7 @@ export default function Onboarding() {
   // Pick the starting step once, when both reads are in.
   // After the first full check, probe included, so the first step is not
   // picked on a grant that is still being confirmed.
-  const permissionsKnown = checked || checkError !== null;
+  const permissionsKnown = !hasRecordingSetup || checked || checkError !== null;
   useEffect(() => {
     if (step !== null || !auth || !permissionsKnown) return;
     const first = firstStepFor(auth, permissions, screenStale || screenPending);
@@ -719,18 +723,20 @@ function WelcomeStep({ onNext }: { onNext: () => void }) {
   const t = useDesktopT();
   return (
     <StepLayout
-      visual={<WelcomeVisual />}
+      visual={hasRecordingSetup && <WelcomeVisual />}
       eyebrow={t("onboarding.welcome.eyebrow")}
-      title={t("onboarding.welcome.title")}
+      title={t(hasRecordingSetup ? "onboarding.welcome.title" : "onboarding.welcome.setupTitle")}
       footer={
         <PrimaryButton onClick={onNext} autoFocus>
           {t("onboarding.welcome.start")}
         </PrimaryButton>
       }
     >
-      {LOCAL_EDITION
-        ? t("onboarding.welcome.bodyLocal", { device: deviceName })
-        : t("onboarding.welcome.body")}
+      {!hasRecordingSetup
+        ? t(hostPlatform === "linux" ? "onboarding.welcome.linux" : "onboarding.welcome.unsupported")
+        : LOCAL_EDITION
+          ? t("onboarding.welcome.bodyLocal", { device: deviceName })
+          : t("onboarding.welcome.body")}
     </StepLayout>
   );
 }
@@ -1425,6 +1431,7 @@ function FindStep({ onBack, onNext }: { onBack: () => void; onNext: () => void }
   const [hotkey, setHotkey] = useState("");
   const [trayError, setTrayError] = useState<string | null>(null);
   useEffect(() => {
+    if (!hasRecordingSetup) return;
     getAppSettings()
       .then((settings) => settings?.hotkey && setHotkey(settings.hotkey))
       .catch(() => {});
@@ -1432,8 +1439,8 @@ function FindStep({ onBack, onNext }: { onBack: () => void; onNext: () => void }
   const keys = hotkeyKeycaps(hotkey);
   return (
     <StepLayout
-      visual={isWindows ? <TrayVisual /> : <MenuBarVisual />}
-      title={isWindows ? t("onboarding.find.titleTray") : t("onboarding.find.titleMenuBar")}
+      visual={isMacOS ? <MenuBarVisual /> : isWindows && <TrayVisual />}
+      title={isMacOS ? t("onboarding.find.titleMenuBar") : t("onboarding.find.titleTray")}
       footer={
         <>
           <BackButton onClick={onBack} />
@@ -1462,7 +1469,10 @@ function FindStep({ onBack, onNext }: { onBack: () => void; onNext: () => void }
           })}
         </>
       ) : (
-        <>{t("onboarding.find.bodyMac")}</>
+        <>
+          {t(isMacOS ? "onboarding.find.bodyMac" : "onboarding.find.bodyTray")}
+          {hostPlatform === "linux" && <p className="mt-3">{t("onboarding.find.wayland")}</p>}
+        </>
       )}
       {keys.length > 0 && (
         <div className="mt-3 flex items-center gap-2 text-[13px] text-ink-text">
@@ -1527,6 +1537,7 @@ function DoneStep({
   // A "not granted" answer confirms nothing about a grant that arrives later.
   const screenGranted = permissions?.screenRecording === "granted";
   useEffect(() => {
+    if (!hasRecordingSetup) return;
     runVerify();
     return () => {
       latestRun.current += 1;
@@ -1541,6 +1552,42 @@ function DoneStep({
   }, []);
 
   const signedIn = LOCAL_EDITION || Boolean(auth?.signed_in);
+  const finish = async () => {
+    setClosing(true);
+    setError(null);
+    try {
+      // Rust saves, tells the recorder, then closes this window.
+      await finishOnboarding();
+    } catch (err) {
+      // Say what failed rather than closing as if it worked (a failed save
+      // would otherwise reopen setup on every launch).
+      setClosing(false);
+      setError(String(err));
+    }
+  };
+
+  // Permission stubs cannot establish recording readiness on this host.
+  if (!hasRecordingSetup) {
+    return (
+      <StepLayout
+        title={t("onboarding.done.setupComplete")}
+        footer={
+          <>
+            <BackButton onClick={onBack} />
+            <PrimaryButton onClick={() => void finish()} disabled={!signedIn || closing} autoFocus>
+              {t("onboarding.done.finish")}
+            </PrimaryButton>
+          </>
+        }
+      >
+        {signedIn ? t("onboarding.done.settings") : (
+          <SecondaryButton onClick={() => onFix("signin")}>{t("onboarding.steps.signin")}</SecondaryButton>
+        )}
+        {error && <p role="alert">{error}</p>}
+      </StepLayout>
+    );
+  }
+
   const screenReady = isWindows || (isGranted(permissions?.screenRecording) && !screenStale);
   const clicksReady = isWindows || isGranted(permissions?.accessibility);
   const ready = rechecked && screenConfirmed && signedIn && screenReady && clicksReady && (permissions?.ready ?? false);
@@ -1575,20 +1622,6 @@ function DoneStep({
   // turn "ready" into "almost there", never the other way round.
   const missingRow = rows.some((row) => !row.ok && !row.optional);
   const blocked = missingRow || (rechecked && !ready);
-
-  const finish = async () => {
-    setClosing(true);
-    setError(null);
-    try {
-      // Rust saves, tells the recorder, then closes this window.
-      await finishOnboarding();
-    } catch (err) {
-      // Say what failed rather than closing as if it worked (a failed save
-      // would otherwise reopen setup on every launch).
-      setClosing(false);
-      setError(String(err));
-    }
-  };
 
   const toggleLogin = async () => {
     setLoginBusy(true);

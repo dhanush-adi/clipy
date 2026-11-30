@@ -356,6 +356,7 @@
     "setup": {
       "title": "Camera and mic setup",
       "subtitle": "Check Clipy's {os} permissions",
+      "reviewSetup": "Revisit first-run setup",
       "open": "Open setup"
     },
     "notSignedIn": "Not signed in",
@@ -423,6 +424,7 @@
     "language": {
       "title": "Language",
       "subtitle": "Menus, windows and notifications. System default follows your {os} language.",
+      "systemSubtitle": "Menus, windows and notifications. System default follows your system language.",
       "label": "Language"
     },
     "talk": {
@@ -1268,6 +1270,9 @@
     },
     "welcome": {
       "eyebrow": "Welcome to Clipy",
+      "setupTitle": "Set up Clipy",
+      "linux": "Screen recording in the Linux desktop app is still in development.",
+      "unsupported": "Screen recording is unavailable in the desktop app on this platform.",
       "title": "Record it once. Everyone can follow it, even your agents.",
       "start": "Get started",
       "body": "Record your screen, camera and voice, get a link the moment you stop, and hand the recording to Claude Code or Codex as readable context. Let's get you set up.",
@@ -1360,6 +1365,8 @@
       "modelWindows": "Clipy turns what you say into text on this PC, with a free model. It downloads by itself in the background a little after setup. Download it now so the key works straight away; Settings, Transcription has other models."
     },
     "find": {
+      "wayland": "Desktop screen recording is still in development for Linux. On Wayland, sharing a screen requires a system picker that Clipy does not support yet.",
+      "bodyTray": "Look for the Clipy icon in the system tray if your desktop shows tray icons.",
       "titleMenuBar": "Clipy lives in your menu bar",
       "titleTray": "Clipy lives in your system tray",
       "openTaskbar": "Open Taskbar settings",
@@ -1369,6 +1376,9 @@
       "shortcut": "Once setup is done, start and stop from anywhere with"
     },
     "done": {
+      "setupComplete": "Finish setup",
+      "settings": "You can revisit setup from Settings.",
+      "finish": "Finish",
       "title": "You're ready to record",
       "titleBlocked": "Almost there",
       "checking": "Checking…",

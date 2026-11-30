@@ -6,27 +6,26 @@
  * so `applyPlatformAttribute()` can stamp the root element before first paint.
  * An async round-trip to Rust would let one frame render with the wrong
  * platform styling, which is exactly the flash we are trying to avoid.
- *
- * The UA strings are stable for the two webviews we ship on — WebView2
- * (Edge/Chromium) always carries "Windows NT", WKWebView always carries
- * "Macintosh". Anything else is treated as `"other"` and gets the macOS-ish
- * defaults, which is what Linux dev builds already assumed.
  */
 
-export type HostPlatform = "windows" | "macos" | "other";
+export type HostPlatform = "windows" | "macos" | "linux" | "other";
 
 function detect(): HostPlatform {
   if (typeof navigator === "undefined") return "other";
   const ua = navigator.userAgent;
   if (ua.includes("Windows NT")) return "windows";
   if (ua.includes("Macintosh") || ua.includes("Mac OS X")) return "macos";
+  if (ua.includes("Linux") && !ua.includes("Android")) return "linux";
   return "other";
 }
 
 export const hostPlatform: HostPlatform = detect();
 export const isWindows = hostPlatform === "windows";
 export const isMacOS = hostPlatform === "macos";
-export const deviceName = isWindows ? "PC" : "Mac";
+export const deviceName = isMacOS ? "Mac" : "PC";
+
+// The folder-opening and file-reveal commands only have implementations on these hosts.
+export const canRevealRecordings = isWindows || isMacOS;
 
 /**
  * Stamp `data-os` on `<html>` so CSS can scope platform-specific rules.
