@@ -244,6 +244,47 @@ describe.skipIf(!hasFfmpeg)("MPEG-TS program audio", () => {
   });
 });
 
+describe.skipIf(!hasFfmpeg)("probing long stream metadata", () => {
+  const metadata = join(dir, "lyrics.ffmeta");
+
+  beforeAll(() => {
+    // FFmpeg prints every lyrics line while describing the input streams.
+    const lyrics = Array.from({ length: 3000 }, (_, i) => `Line ${i} of the embedded transcript.`).join("\\\n");
+    writeFileSync(metadata, `;FFMETADATA1\nLYRICS=${lyrics}\n`);
+  });
+
+  function recording(taggedTrack: number) {
+    const path = join(dir, `lyrics-on-${taggedTrack}.mka`);
+    ff([
+      "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+      "-f", "lavfi", "-i", "sine=frequency=880:duration=1",
+      "-f", "ffmetadata", "-i", metadata,
+      "-map", "0:a", "-map", "1:a", "-c:a", "pcm_s16le",
+      `-map_metadata:s:a:${taggedTrack}`, "2:g", path,
+    ]);
+    return path;
+  }
+
+  it.each([0, 1])("keeps both streams and the duration with lyrics on track %i", async (track) => {
+    const path = recording(track);
+    expect(await countAudioTracks(path)).toBe(2);
+    expect(await probeMedia(path)).toEqual({ durationSec: 1, hasAudio: true });
+  });
+
+  it("sends the selected track to the provider when lyrics follow its header", async () => {
+    const server = await fakeServer((_req, res) => json(res, {
+      results: { utterances: [{ start: 0, end: 0.5, transcript: "Second track." }] },
+    }));
+    try {
+      const result = await transcribe(recording(1), { kind: "deepgram", apiKey: "test", baseUrl: server.url }, { audioTrack: 1 });
+      expect(server.requests).toHaveLength(1);
+      expect(result.segments).toEqual([{ startMs: 0, endMs: 500, text: "Second track." }]);
+    } finally {
+      await server.close();
+    }
+  });
+});
+
 describe("detectSilences", () => {
   it.runIf(hasFfmpeg)("finds the silent stretch", async () => {
     const wav = join(dir, "gappy.wav");
