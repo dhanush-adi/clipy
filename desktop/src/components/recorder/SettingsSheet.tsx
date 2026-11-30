@@ -467,7 +467,7 @@ export function SettingsSheet(p: SettingsSheetProps) {
             </SettingRow>
             <SettingRow
               title={t("setup.title")}
-              subtitle={t("setup.subtitle", { os: isWindows ? "Windows" : "macOS" })}
+              subtitle={isMacOS || isWindows ? t("setup.subtitle", { os: isWindows ? "Windows" : "macOS" }) : t("setup.reviewSetup")}
             >
               <button type="button" onClick={() => act(p.onSetupGuide)} className="rounded-lg bg-row px-2.5 py-1 text-[12px] font-medium text-ink-text hover:bg-row-hover">
                 {t("setup.open")}
@@ -537,7 +537,7 @@ export function SettingsSheet(p: SettingsSheetProps) {
             <SectionTitle>{t("sections.language")}</SectionTitle>
             <SettingRow
               title={t("language.title")}
-              subtitle={t("language.subtitle", { os: isWindows ? "Windows" : "macOS" })}
+              subtitle={isMacOS || isWindows ? t("language.subtitle", { os: isWindows ? "Windows" : "macOS" }) : t("language.systemSubtitle")}
               trailing={
                 <InlineSelect<string>
                   ariaLabel={t("language.label")}

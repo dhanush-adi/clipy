@@ -5,7 +5,7 @@ import { useLocale, useTranslations } from "use-intl";
 import { ClipyWordmark } from "../components/ClipyWordmark";
 import { Icon } from "../components/recorder/ui";
 import { followSystemLook } from "../lib/recorderLook";
-import { isWindows } from "../lib/platform";
+import { canRevealRecordings, isMacOS, isWindows } from "../lib/platform";
 import {
   findTranscriptMatches,
   groupTranscriptLines,
@@ -383,7 +383,7 @@ export default function Viewer() {
     return (
       <main className="flex h-screen items-center justify-center bg-surface px-8 text-center text-ink-text">
         <div>
-          <p className="text-[18px] font-semibold">{isWindows ? t("notOnPC") : t("notOnMac")}</p>
+          <p className="text-[18px] font-semibold">{isMacOS ? t("notOnMac") : t("notOnPC")}</p>
           <p className="mt-2 text-[14px] text-ink-secondary">{error}</p>
         </div>
       </main>
@@ -479,7 +479,7 @@ export default function Viewer() {
             {clock(recording.durationMs)}
             {hasTitle && dateText ? ` · ${dateText}` : ""}
             {recording.clickCount > 0 ? ` · ${t("clicks", { count: recording.clickCount })}` : ""}
-            {` · ${isWindows ? t("onThisPC") : t("onThisMac")}`}
+            {` · ${isMacOS ? t("onThisMac") : t("onThisPC")}`}
           </p>
         </div>
         {recording.stage !== "ready" && (
@@ -490,13 +490,15 @@ export default function Viewer() {
         <button type="button" onClick={() => void copyPath()} className="rounded-full bg-row px-4 py-2 text-[13px] font-semibold hover:bg-row-hover">
           {copied ? t("copied") : t("copyArecPath")}
         </button>
-        <button
-          type="button"
-          onClick={() => void revealLocalRecordingFile(recording.arecPath).catch(() => {})}
-          className="rounded-full bg-row px-4 py-2 text-[13px] font-semibold hover:bg-row-hover"
-        >
-          {isWindows ? t("showInExplorer") : t("showInFinder")}
-        </button>
+        {canRevealRecordings && (
+          <button
+            type="button"
+            onClick={() => void revealLocalRecordingFile(recording.arecPath).catch(() => {})}
+            className="rounded-full bg-row px-4 py-2 text-[13px] font-semibold hover:bg-row-hover"
+          >
+            {isWindows ? t("showInExplorer") : t("showInFinder")}
+          </button>
+        )}
         <div ref={shortcutsWrapRef} className="relative">
           <button
             ref={shortcutsButtonRef}
