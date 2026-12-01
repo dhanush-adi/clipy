@@ -492,19 +492,20 @@ fn take_title(markdown: &str) -> (Option<String>, String) {
 }
 
 fn bullet(line: &str) -> Option<&str> {
-    let line = line.trim_start();
-    for marker in ["- ", "* ", "• "] {
-        if let Some(rest) = line.strip_prefix(marker) {
-            return Some(rest.trim());
-        }
+    bullet_parts(line).map(|(_, body)| body.trim_end())
+}
+
+/// Split the original line into its list prefix (including spacing) and body.
+fn bullet_parts(line: &str) -> Option<(&str, &str)> {
+    let (marker, rest) = line.trim_start().split_once(' ')?;
+    let numbered = marker
+        .strip_suffix('.')
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    if !matches!(marker, "-" | "*" | "•") && !numbered {
+        return None;
     }
-    let digits = line.chars().take_while(|c| c.is_ascii_digit()).count();
-    if digits > 0 {
-        if let Some(rest) = line[digits..].strip_prefix(". ") {
-            return Some(rest.trim());
-        }
-    }
-    None
+    let body = rest.trim_start();
+    Some((line.strip_suffix(body)?, body))
 }
 
 fn is_none_line(item: &str) -> bool {
@@ -715,21 +716,23 @@ pub fn parse(markdown: &str) -> Parsed {
 /// `line` (a list item) with its checkbox set to `done`, adding one if it
 /// has none. The bullet and indentation are kept.
 pub(crate) fn with_checkbox(line: &str, done: bool) -> String {
-    let trimmed = line.trim_start();
-    let indent = &line[..line.len() - trimmed.len()];
-    let Some(rest) = bullet(trimmed) else {
+    let Some((prefix, body)) = bullet_parts(line) else {
         return line.to_string();
     };
-    let marker = trimmed[..trimmed.len() - trimmed[trimmed.len() - rest.len()..].len()].trim_end();
-    let (text, _) = strip_checkbox(rest);
+    let (text, _) = checkbox_body(body);
     let check = if done { "[x]" } else { "[ ]" };
-    format!("{indent}{marker} {check} {text}")
+    format!("{prefix}{check} {text}")
 }
 
 fn strip_checkbox(text: &str) -> (&str, bool) {
+    let (body, done) = checkbox_body(text);
+    (body.trim(), done)
+}
+
+fn checkbox_body(text: &str) -> (&str, bool) {
     for (marker, done) in [("[ ] ", false), ("[x] ", true), ("[X] ", true)] {
         if let Some(rest) = text.strip_prefix(marker) {
-            return (rest.trim(), done);
+            return (rest, done);
         }
     }
     (text, false)

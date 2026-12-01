@@ -358,6 +358,50 @@ mod tests {
     }
 
     #[test]
+    fn toggling_an_action_preserves_its_markdown_and_neighbors() {
+        for (prefix, checkbox, content, task, owner, due) in [
+            ("- ", "", "Ship the report", "Ship the report", None, None),
+            (
+                "- ",
+                "[x] ",
+                "Ship the report",
+                "Ship the report",
+                None,
+                None,
+            ),
+            ("  *   ", "[ ] ", "修复问题", "修复问题", None, None),
+            ("• ", "", "修复问题", "修复问题", None, None),
+            (
+                "  12. ",
+                "[X] ",
+                "**Ana**: Ship (due Friday)",
+                "Ship",
+                Some("Ana"),
+                Some("Friday"),
+            ),
+        ] {
+            let mut m = with_notes();
+            let suffix = "  \n- Call support\n\n## Discussion\nMore detail.";
+            let markdown = |mark: &str| format!("## Action items\n{prefix}{mark}{content}{suffix}");
+            m.notes.as_mut().unwrap().markdown = markdown(checkbox);
+            let initially_done = checkbox.eq_ignore_ascii_case("[x] ");
+            for done in [!initially_done, initially_done] {
+                assert!(m.set_action_done(0, done));
+                let notes = m.notes.as_ref().unwrap();
+                assert_eq!(notes.markdown, markdown(if done { "[x] " } else { "[ ] " }));
+                let items = &notes.action_items;
+                assert_eq!(items.len(), 2);
+                assert_eq!(items[0].done, done);
+                assert_eq!(items[0].task, task);
+                assert_eq!(items[0].owner.as_deref(), owner);
+                assert_eq!(items[0].due.as_deref(), due);
+                assert_eq!(items[1].task, "Call support");
+                assert!(!items[1].done);
+            }
+        }
+    }
+
+    #[test]
     fn a_decisions_and_actions_heading_has_no_action_items() {
         let mut m = with_notes();
         m.notes.as_mut().unwrap().markdown =
