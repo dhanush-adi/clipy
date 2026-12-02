@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "capture": {
+    "x": 0,
+    "y": 0,
+    "width": 1280,
+    "height": 720,
+    "output_width": 1280,
+    "output_height": 720
+  },
+  "events": [
+    {
+      "kind": "move",
+      "time_ms": 0,
+      "x": 277,
+      "y": 267
+    },
+    {
+      "kind": "move",
+      "time_ms": 15666,
+      "x": 418,
+      "y": 267
+    },
+    {
+      "kind": "down",
+      "time_ms": 15766,
+      "x": 418,
+      "y": 267,
+      "button": 1
+    },
+    {
+      "kind": "up",
+      "time_ms": 16019,
+      "x": 418,
+      "y": 267,
+      "button": 1
+    },
+    {
+      "kind": "move",
+      "time_ms": 32695,
+      "x": 593,
+      "y": 267
+    },
+    {
+      "kind": "down",
+      "time_ms": 32795,
+      "x": 593,
+      "y": 267,
+      "button": 1
+    },
+    {
+      "kind": "up",
+      "time_ms": 32997,
+      "x": 593,
+      "y": 267,
+      "button": 1
+    },
+    {
+      "kind": "move",
+      "time_ms": 60709,
+      "x": 277,
+      "y": 267
+    },
+    {
+      "kind": "down",
+      "time_ms": 60809,
+      "x": 277,
+      "y": 267,
+      "button": 1
+    },
+    {
+      "kind": "up",
+      "time_ms": 61011,
+      "x": 277,
+      "y": 267,
+      "button": 1
+    }
+  ],
+  "click_elements": []
+}
