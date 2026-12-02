@@ -155,7 +155,7 @@ describe.skipIf(!enabled)("Linux capture on a virtual display", () => {
     { pausedMove: false, missingInfo: false },
     { pausedMove: true, missingInfo: false },
     { pausedMove: true, missingInfo: true },
-  ])("keeps click markers on the recorded control (pause: $pausedMove, missing window info: $missingInfo)", async ({ pausedMove, missingInfo }) => {
+  ])("records window origins that locate each click on the recorded control (pause: $pausedMove, missing window info: $missingInfo)", async ({ pausedMove, missingInfo }) => {
     const driver = spawn("python3", [fileURLToPath(new URL("./fixtures/moving-window.py", import.meta.url))], {
       env: display.env(), stdio: ["pipe", "pipe", "inherit"],
     });
@@ -201,11 +201,16 @@ describe.skipIf(!enabled)("Linux capture on a virtual display", () => {
       const frames = JSON.parse(execFileSync("ffprobe", ["-v", "error", "-select_streams", "v:0",
         "-show_entries", "frame=width,height", "-of", "json", path], { encoding: "utf8" })).frames as { width: number; height: number }[];
       expect(new Set(frames.map(f => `${f.width}x${f.height}`))).toEqual(new Set(["200x200"]));
-      for (const { time_ms } of downs) {
+      for (const click of downs) {
+        const { time_ms } = click;
+        const viewport = result.captureTimeline?.filter(rect => rect.time_ms <= time_ms).at(-1) ?? result.geometry!;
+        const x = click.x! - viewport.x;
+        const y = click.y! - viewport.y;
+        expect([x, y]).toEqual([40, 40]);
         const frame = execFileSync("ffmpeg", ["-v", "error", "-ss", String(time_ms / 1000), "-i", path,
           "-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo", "pipe:1"]);
         expect(frame.length).toBe(200 * 200);
-        expect(frame[40 * 200 + 40]).toBeGreaterThan(240);
+        expect(frame[y * 200 + x]).toBeGreaterThan(240);
         expect(frame[10 * 200 + 10]).toBeLessThan(15);
       }
       const { plan } = await planMoments({
