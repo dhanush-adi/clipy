@@ -1,0 +1,32 @@
+{
+  "recording_id": "local",
+  "edition": "clipy-cli",
+  "mode": "local",
+  "compiler": "clipy 0.21.0 --local",
+  "mediaType": "video/mp4",
+  "title": "Dispatch desk",
+  "createdAt": "2026-12-02T18:27:10.554Z",
+  "createdAtMs": 1796236030554,
+  "origin": {
+    "kind": "capture"
+  },
+  "capture": {
+    "x": 0,
+    "y": 0,
+    "width": 1280,
+    "height": 720,
+    "output_width": 1280,
+    "output_height": 720
+  },
+  "duration_ms": 73467,
+  "transcription": {
+    "engine": "local:english-fast",
+    "language": "en",
+    "failed": null
+  },
+  "planner": {
+    "used": "rules",
+    "model": null,
+    "fallback": null
+  }
+}

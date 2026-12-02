@@ -1,0 +1,33 @@
+{
+  "through_ms": 73467,
+  "engine": "local:english-fast",
+  "language": "en",
+  "segments": [
+    {
+      "startMs": 1900,
+      "endMs": 10859,
+      "text": "I am looking at for open orders on the dispatch desk. Each row has an order number, a customer, and a total, I will try the two sorting buttons."
+    },
+    {
+      "startMs": 16140,
+      "endMs": 21660,
+      "text": "First I choose customer order, the four customer names are now listed alphabetically."
+    },
+    {
+      "startMs": 33260,
+      "endMs": 41260,
+      "text": "Now I choose the lowest total first, I want to find the least expensive order. compompare the amounts from the top row to the bottom row."
+    },
+    {
+      "startMs": 48860,
+      "endMs": 54700,
+      "text": "I can still see the selected sort button above the list, I will leave this view on screen for a moment."
+    },
+    {
+      "startMs": 61340,
+      "endMs": 65980,
+      "text": "I am switching back to the original order, the same four orders are still here."
+    }
+  ],
+  "gaps": []
+}
